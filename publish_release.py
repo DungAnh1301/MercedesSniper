@@ -100,6 +100,17 @@ def build_and_verify_exe(dist_dir: Path) -> Path:
     ]
     if qjs_bin.exists():
         pyi_cmd.extend(["--add-binary", f"{qjs_bin.resolve()};."])
+
+    # Nhúng sẵn bộ DLL nền Visual C++ 2015–2022 (vcruntime140/msvcp140) để máy Windows mới chạy phát ăn ngay không báo lỗi LoadLibrary python313.dll
+    py_root = Path(sys.executable).resolve().parent
+    sys32_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    for dll_name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"):
+        for cand_dir in (py_root, sys32_dir):
+            cand_dll = cand_dir / dll_name
+            if cand_dll.is_file():
+                pyi_cmd.extend(["--add-binary", f"{cand_dll};."])
+                break
+
     pyi_cmd.extend(
         [
             "--collect-all",
