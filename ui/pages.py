@@ -964,24 +964,15 @@ class SettingsPage(QWidget):
             self.sw_auto_capcut,
         )
 
-        # Cookies
-        self.cmb_cookie = QComboBox()
-        self.cmb_cookie.setFixedWidth(300)
-        self.cmb_cookie.addItem("Không dùng Cookies (Nhanh nhất)", "none")
-        self.cmb_cookie.addItem("Dùng file cookies.txt (Ổn định nhất)", "file")
-        self.cmb_cookie.addItem("Trình duyệt Edge", "edge")
-        self.cmb_cookie.addItem("Trình duyệt Chrome", "chrome")
-        self.cmb_cookie.addItem("Trình duyệt Brave", "brave")
-        self.cmb_cookie.addItem("Trình duyệt Firefox", "firefox")
-        i_ck = self.cmb_cookie.findData(cfg.get("cookie_mode", "none"))
-        if i_ck >= 0:
-            self.cmb_cookie.setCurrentIndex(i_ck)
-        self.cmb_cookie.currentIndexChanged.connect(on_prefs_changed)
-        c2.add_setting_row(
-            "Cookies xác thực YouTube (Bảo vệ 2 tầng)",
-            "Tự động bóc ẩn danh Safari/Mobile trước để giữ an toàn Cookie; chỉ dùng Cookie khi gặp kênh giới hạn tuổi/hội viên.",
-            self.cmb_cookie,
-        )
+        # Cookies: 1 dòng gọn gàng duy nhất (Firefox 1-Click + Tải Cookie .txt + Kiểm tra + Bật/Tắt)
+        from core.cookie_doctor import LIVE_COOKIE_FILE
+
+        init_ck_file = str(cfg.get("cookie_file") or "").strip()
+        if (not init_ck_file or not os.path.isfile(init_ck_file)) and os.path.isfile(LIVE_COOKIE_FILE):
+            init_ck_file = LIVE_COOKIE_FILE
+        self._cookie_file_path = init_ck_file
+
+        init_ck_on = (str(cfg.get("cookie_mode") or "none").strip().lower() == "file") and bool(self._cookie_file_path)
 
         ff_wrap = QWidget()
         ff_wrap.setObjectName("TransparentBox")
@@ -989,12 +980,16 @@ class SettingsPage(QWidget):
         ff_lay.setContentsMargins(0, 0, 0, 0)
         ff_lay.setSpacing(8)
 
-        self.btn_get_cookie = QPushButton("🦊 Get Cookie (Firefox)")
+        self.sw_use_cookie = ToggleSwitch(checked=init_ck_on, active_color="#10B981")
+        self.sw_use_cookie.setToolTip("Bật / Tắt dùng Cookie YouTube (Tắt = tải ẩn danh)")
+        self.sw_use_cookie.toggled.connect(on_prefs_changed)
+
+        self.btn_get_cookie = QPushButton("🦊 Get Cookie")
         self.btn_get_cookie.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_get_cookie.setFixedHeight(32)
         self.btn_get_cookie.setStyleSheet(
             "QPushButton { background-color: #EA580C; color: #FFFFFF; border: none; "
-            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 13px; }"
             "QPushButton:hover { background-color: #F97316; }"
             "QPushButton:disabled { background-color: #7C2D12; color: #FDBA74; }"
         )
@@ -1013,37 +1008,22 @@ class SettingsPage(QWidget):
         )
         self.btn_export_cookie.clicked.connect(self.export_active_cookie_file)
 
-        ff_lay.addWidget(self.btn_get_cookie)
-        ff_lay.addWidget(self.btn_export_cookie)
-        c2.add_setting_row(
-            "🦊 Lấy Cookie 1-Click & Tải về (.txt)",
-            "Mở Firefox cô lập siêu nhẹ, đăng nhập xong tự tắt & xóa profile tạm (Zero-Rotation) giúp Cookie sống bền nhất. Bấm 'Tải Cookie' để xuất dùng cho tool khác.",
-            ff_wrap,
-        )
-
-        ck_wrap = QWidget()
-        ck_wrap.setObjectName("TransparentBox")
-        ck_lay = QHBoxLayout(ck_wrap)
-        ck_lay.setContentsMargins(0, 0, 0, 0)
-        ck_lay.setSpacing(6)
-        self.inp_cookie_file = QLineEdit(cfg.get("cookie_file", ""))
-        self.inp_cookie_file.setPlaceholderText("Đường dẫn cookies.txt (hoặc JSON)...")
-        self.inp_cookie_file.setFixedWidth(220)
-        self.inp_cookie_file.textChanged.connect(on_prefs_changed)
-        btn_ck = QPushButton("📄 Chọn file")
-        btn_ck.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ck.clicked.connect(on_pick_cookie)
-
-        self.btn_test_cookie = QPushButton("🧪 Kiểm tra Cookie")
+        self.btn_test_cookie = QPushButton("🧪 Kiểm tra")
         self.btn_test_cookie.setObjectName("DragActionBtn")
         self.btn_test_cookie.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_test_cookie.setToolTip("Kiểm tra thực chiến xem Cookie còn sống, đủ khóa LOGIN_INFO và tải được YouTube 1080p không")
+        self.btn_test_cookie.setFixedHeight(32)
+        self.btn_test_cookie.setToolTip("Kiểm tra thực chiến xem Cookie còn sống và tải được YouTube 1080p không")
         self.btn_test_cookie.clicked.connect(self.run_cookie_test)
 
-        ck_lay.addWidget(self.inp_cookie_file)
-        ck_lay.addWidget(btn_ck)
-        ck_lay.addWidget(self.btn_test_cookie)
-        c2.add_setting_row("File cookies.txt / Kiểm định", "Hỗ trợ chuẩn Netscape .txt và JSON (J2Team/Cookie-Editor). Tự bảo vệ chống ghi đè hỏng file gốc.", ck_wrap)
+        ff_lay.addWidget(self.sw_use_cookie)
+        ff_lay.addWidget(self.btn_get_cookie)
+        ff_lay.addWidget(self.btn_export_cookie)
+        ff_lay.addWidget(self.btn_test_cookie)
+        c2.add_setting_row(
+            "🍪 Cookie YouTube (Firefox 1-Click)",
+            "Bấm Get Cookie → đăng nhập YouTube trên Firefox → Tool tự đóng & lưu Cookie sống bền (Zero-Rotation). Bấm Tải Cookie để xuất dùng cho tool khác.",
+            ff_wrap,
+        )
 
         self.cookie_status_box = QFrame()
         self.cookie_status_box.setVisible(False)
@@ -1109,6 +1089,17 @@ class SettingsPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
 
+    def get_cookie_prefs(self) -> tuple[str, str]:
+        """Trả về (cookie_mode, cookie_file) hiện tại từ giao diện gọn 1-Click."""
+        from core.cookie_doctor import LIVE_COOKIE_FILE
+
+        c_path = (self._cookie_file_path or "").strip()
+        if (not c_path or not os.path.isfile(c_path)) and os.path.isfile(LIVE_COOKIE_FILE):
+            c_path = LIVE_COOKIE_FILE
+            self._cookie_file_path = c_path
+        c_mode = "file" if (self.sw_use_cookie.isChecked() and c_path) else "none"
+        return c_mode, c_path
+
     def run_cookie_test(self):
         if self._testing_cookie:
             return
@@ -1124,9 +1115,10 @@ class SettingsPage(QWidget):
         self.lbl_ck_sum.setText("⏳ Đang kiểm tra khóa xác thực YouTube & kết nối bóc luồng 1080p thực tế...")
         self.lbl_ck_det.setText("Vui lòng chờ khoảng 2 - 4 giây...")
 
+        c_mode, c_file = self.get_cookie_prefs()
         snap_cfg = {
-            "cookie_mode": str(self.cmb_cookie.currentData() or "none"),
-            "cookie_file": self.inp_cookie_file.text().strip(),
+            "cookie_mode": c_mode,
+            "cookie_file": c_file,
         }
 
         def _worker():
@@ -1139,7 +1131,7 @@ class SettingsPage(QWidget):
     def _on_cookie_test_finished(self, res: dict):
         self._testing_cookie = False
         self.btn_test_cookie.setEnabled(True)
-        self.btn_test_cookie.setText("🧪 Kiểm tra Cookie")
+        self.btn_test_cookie.setText("🧪 Kiểm tra")
         ok = bool(res.get("ok"))
         self.cookie_status_box.setVisible(True)
         if ok:
@@ -1177,7 +1169,7 @@ class SettingsPage(QWidget):
         self.btn_get_cookie.setText("⏹ Hủy lấy Cookie")
         self.btn_get_cookie.setStyleSheet(
             "QPushButton { background-color: #DC2626; color: #FFFFFF; border: none; "
-            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 13px; }"
             "QPushButton:hover { background-color: #EF4444; }"
         )
         self.btn_test_cookie.setEnabled(False)
@@ -1215,10 +1207,10 @@ class SettingsPage(QWidget):
         self._grabbing_cookie = False
         self._grab_cancel_ev = None
         self.btn_get_cookie.setEnabled(True)
-        self.btn_get_cookie.setText("🦊 Get Cookie (Firefox)")
+        self.btn_get_cookie.setText("🦊 Get Cookie")
         self.btn_get_cookie.setStyleSheet(
             "QPushButton { background-color: #EA580C; color: #FFFFFF; border: none; "
-            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 13px; }"
             "QPushButton:hover { background-color: #F97316; }"
             "QPushButton:disabled { background-color: #7C2D12; color: #FDBA74; }"
         )
@@ -1235,14 +1227,10 @@ class SettingsPage(QWidget):
 
             c_path = str(res.get("cookie_path") or "").strip()
             if c_path:
-                self.inp_cookie_file.blockSignals(True)
-                self.inp_cookie_file.setText(c_path)
-                self.inp_cookie_file.blockSignals(False)
-                idx_file = self.cmb_cookie.findData("file")
-                if idx_file >= 0:
-                    self.cmb_cookie.blockSignals(True)
-                    self.cmb_cookie.setCurrentIndex(idx_file)
-                    self.cmb_cookie.blockSignals(False)
+                self._cookie_file_path = c_path
+                self.sw_use_cookie.blockSignals(True)
+                self.sw_use_cookie.setChecked(True)
+                self.sw_use_cookie.blockSignals(False)
                 if callable(self._on_prefs_changed):
                     self._on_prefs_changed()
             if callable(self._on_cookie_updated):
@@ -1260,7 +1248,7 @@ class SettingsPage(QWidget):
     def export_active_cookie_file(self):
         from core.cookie_doctor import LIVE_COOKIE_FILE, export_cookie_file_to_netscape
 
-        src = self.inp_cookie_file.text().strip()
+        src = (self._cookie_file_path or "").strip()
         if not src or not os.path.isfile(src):
             src = LIVE_COOKIE_FILE if os.path.isfile(LIVE_COOKIE_FILE) else ""
         if not src:
@@ -1268,7 +1256,7 @@ class SettingsPage(QWidget):
                 self,
                 "Chưa có Cookie để tải về",
                 "Hiện chưa có file Cookie nào trong Tool.\n\n"
-                "👉 Hãy bấm nút '🦊 Get Cookie (Firefox)' trước để lấy Cookie YouTube tự động, sau đó bấm '💾 Tải Cookie (.txt)' để xuất ra dùng cho các tool khác!",
+                "👉 Hãy bấm nút '🦊 Get Cookie' trước để lấy Cookie YouTube tự động, sau đó bấm '💾 Tải Cookie (.txt)' để xuất ra dùng cho các tool khác!",
             )
             return
 

@@ -838,6 +838,8 @@ def _rows_have_youtube_login(rows: list[tuple]) -> bool:
             continue
         try:
             exp = int(expiry or 0)
+            if exp > 10_000_000_000:
+                exp //= 1000
         except Exception:
             exp = 0
         if exp > 0 and exp < now_ts:
@@ -877,6 +879,9 @@ def _export_firefox_rows_to_netscape(rows: list[tuple]) -> str:
         secure = "TRUE" if int(is_sec or 0) else "FALSE"
         try:
             exp = max(0, int(expiry or 0))
+            # Firefox đời mới lưu expiry theo mili-giây (13 chữ số) -> đổi về giây (10 chữ số) chuẩn Netscape
+            if exp > 10_000_000_000:
+                exp //= 1000
         except Exception:
             exp = 0
         # Nếu là session cookie (exp == 0), gán hạn 1 năm để các tool bên ngoài không bỏ qua
@@ -902,35 +907,112 @@ def _export_firefox_rows_to_netscape(rows: list[tuple]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _close_firefox_process(proc: subprocess.Popen | None):
-    """Đóng gọn tiến trình Firefox cô lập (KHÔNG bấm Sign Out) để xả sạch SQLite WAL rồi mới đọc cookie."""
-    if proc is None:
-        return
+def _find_firefox_pids_for_profile(profile_dir: str) -> list[int]:
+    """Tìm tất cả PID của firefox.exe đang chạy đúng profile tạm này (chống lỗi Launcher Process thoát sớm trên Windows)."""
+    if os.name != "nt" or not profile_dir:
+        return []
+    tag = os.path.basename(profile_dir.rstrip("\\/"))
+    if not tag:
+        return []
     try:
-        if proc.poll() is not None:
-            return
-        proc.terminate()
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process -Filter \"Name='firefox.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*{tag}*' }} | "
+            f"Select-Object -ExpandProperty ProcessId"
+        )
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            text=True,
+            timeout=5,
+        )
+        pids = []
+        for ln in out.splitlines():
+            s = ln.strip()
+            if s.isdigit():
+                pids.append(int(s))
+        return pids
+    except Exception:
+        return []
+
+
+def _is_firefox_profile_running(profile_dir: str, proc: subprocess.Popen | None) -> bool:
+    """
+    Kiểm tra chính xác cửa sổ Firefox cô lập còn đang mở không.
+    Firefox trên Windows dùng Launcher Process (proc.poll() thoát ngay sau 0.5s dù trình duyệt thật vẫn đang mở!),
+    nên phải kiểm tra thêm khóa `parent.lock` trong thư mục profile.
+    """
+    lock_file = os.path.join(profile_dir, "parent.lock")
+    if os.path.isfile(lock_file):
+        # Trên Windows, khi Firefox còn chạy, file parent.lock bị khóa cứng không thể mở ghi/xóa
         try:
-            proc.wait(timeout=3.5)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        if os.name == "nt":
+            with open(lock_file, "a"):
+                pass
+        except OSError:
+            return True
+    if proc is not None and proc.poll() is None:
+        return True
+    return bool(_find_firefox_pids_for_profile(profile_dir))
+
+
+def _close_firefox_process(proc: subprocess.Popen | None, profile_dir: str = ""):
+    """Đóng gọn đúng tiến trình Firefox cô lập (KHÔNG bấm Sign Out) để xả sạch SQLite WAL rồi mới đọc cookie."""
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+
+    # 1. Tìm đúng PID thật của Firefox đang giữ profile_dir (vì trên Windows launcher PID đã tự thoát)
+    pids = _find_firefox_pids_for_profile(profile_dir) if profile_dir else []
+    if proc is not None and proc.poll() is None and proc.pid not in pids:
+        pids.append(proc.pid)
+
+    if os.name == "nt" and pids:
+        # Bước A: Gửi CloseMainWindow() êm dịu để Firefox tự xả sạch cookies.sqlite-wal về cookies.sqlite
+        pid_csv = ",".join(str(p) for p in pids)
+        try:
             subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    f"Get-Process -Id {pid_csv} -ErrorAction SilentlyContinue | ForEach-Object {{ $_.CloseMainWindow() | Out-Null }}",
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
-                timeout=5,
+                creationflags=no_win,
+                timeout=4,
             )
-        else:
-            proc.kill()
-        try:
-            proc.wait(timeout=2.0)
         except Exception:
             pass
-    except Exception:
-        pass
+
+        # Chờ tối đa 3.5 giây cho Firefox tự đóng & nhả parent.lock
+        t_wait = time.monotonic()
+        while time.monotonic() - t_wait < 3.5:
+            if not _find_firefox_pids_for_profile(profile_dir):
+                return
+            time.sleep(0.25)
+
+        # Bước B: Nếu vẫn chưa đóng -> taskkill /F /T đúng PID của profile này
+        remain = _find_firefox_pids_for_profile(profile_dir) or pids
+        for pid in remain:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=no_win,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        return
+
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
 
 def _cleanup_stale_ff_profiles():
@@ -1000,6 +1082,7 @@ def grab_youtube_cookie_via_firefox(
         env = os.environ.copy()
         env["MOZ_NO_REMOTE"] = "1"
         env["MOZ_CRASHREPORTER_DISABLE"] = "1"
+        env["MOZ_LAUNCHER_PROCESS"] = "0"
 
         cmd = [
             ff_exe,
@@ -1018,7 +1101,7 @@ def grab_youtube_cookie_via_firefox(
 
         while True:
             if cancel_ev and cancel_ev.is_set():
-                _close_firefox_process(proc)
+                _close_firefox_process(proc, profile_dir)
                 return {
                     "ok": False,
                     "cancelled": True,
@@ -1039,9 +1122,10 @@ def grab_youtube_cookie_via_firefox(
                         time.sleep(0.5)
                     break
 
-            if proc.poll() is not None:
+            # Chờ ít nhất 6 giây khởi động để Firefox Windows kịp tạo parent.lock trước khi kiểm tra người dùng đóng cửa sổ
+            if (time.monotonic() - t_start > 6.0) and (not _is_firefox_profile_running(profile_dir, proc)):
                 # Người dùng tự đóng Firefox -> kiểm tra lần cuối xem đã đăng nhập xong chưa
-                time.sleep(0.5)
+                time.sleep(0.6)
                 final_check = _read_firefox_cookies_sqlite(profile_dir)
                 if final_check:
                     last_rows = final_check
@@ -1050,7 +1134,7 @@ def grab_youtube_cookie_via_firefox(
                 break
 
             if time.monotonic() - t_start > timeout_sec:
-                _close_firefox_process(proc)
+                _close_firefox_process(proc, profile_dir)
                 return {
                     "ok": False,
                     "summary": "⏱ Hết thời gian chờ đăng nhập (5 phút).",
@@ -1060,8 +1144,8 @@ def grab_youtube_cookie_via_firefox(
             time.sleep(1.0)
 
         # Đóng Firefox an toàn để xả hết SQLite WAL về file gốc
-        _close_firefox_process(proc)
-        time.sleep(0.6)
+        _close_firefox_process(proc, profile_dir)
+        time.sleep(0.7)
 
         final_rows = _read_firefox_cookies_sqlite(profile_dir)
         if final_rows:
@@ -1112,14 +1196,14 @@ def grab_youtube_cookie_via_firefox(
             ),
         }
     except Exception as exc:
-        _close_firefox_process(proc)
+        _close_firefox_process(proc, profile_dir)
         return {
             "ok": False,
             "summary": f"❌ Lỗi khi lấy Cookie qua Firefox: {exc}",
             "detail": str(exc),
         }
     finally:
-        _close_firefox_process(proc)
+        _close_firefox_process(proc, profile_dir)
         # Xóa sạch profile tạm ngay lập tức (Zero-Rotation)
         for _ in range(3):
             shutil.rmtree(profile_dir, ignore_errors=True)

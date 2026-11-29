@@ -513,13 +513,15 @@ class SniperMainWindow(QMainWindow):
         self.cfg["sound_alert"] = self.page_settings.sw_sound.isChecked()
         self.cfg["toast_popup"] = self.page_settings.sw_popup.isChecked()
         self.cfg["auto_capcut"] = self.page_settings.sw_auto_capcut.isChecked()
-        self.cfg["cookie_mode"] = self.page_settings.cmb_cookie.currentData()
-        self.cfg["cookie_file"] = self.page_settings.inp_cookie_file.text().strip()
+        ck_mode, ck_file = self.page_settings.get_cookie_prefs()
+        self.cfg["cookie_mode"] = ck_mode
+        self.cfg["cookie_file"] = ck_file
 
         self._save_cfg(self.cfg)
         self.downloader.update_runtime_config(self.cfg)
         self._refresh_all_cards_capcut_labels()
         self._refresh_disk_space()
+        self._start_cookie_health_check()
 
     def _open_cookie_settings_tab(self):
         self.nav_settings.setChecked(True)
@@ -610,20 +612,7 @@ class SniperMainWindow(QMainWindow):
             self._refresh_disk_space()
 
     def _choose_cookie_file(self):
-        fp, _ = QFileDialog.getOpenFileName(
-            self,
-            "Chọn file Cookies YouTube (cookies.txt hoặc JSON)",
-            "",
-            "Cookie Files (*.txt *.json);;All Files (*)",
-        )
-        if fp:
-            self.page_settings.inp_cookie_file.setText(fp)
-            self.page_settings.cmb_cookie.setCurrentIndex(
-                self.page_settings.cmb_cookie.findData("file")
-            )
-            self._save_all_prefs()
-            self._start_cookie_health_check()
-            self.page_settings.run_cookie_test()
+        self.page_settings.run_firefox_get_cookie()
 
     def _open_save_root(self):
         d = self.cfg.get("save_dir") or os.path.join(os.path.expanduser("~"), "Downloads", "Soitube_1080p")
