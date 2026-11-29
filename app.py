@@ -24,10 +24,11 @@ if os.name == "nt" and getattr(sys, "frozen", False):
                 cmd0 = str(args[0]).lower()
             elif isinstance(args, str):
                 cmd0 = args.lower()
-            # Chỉ ẩn cửa sổ CMD cho ffmpeg / ffprobe / tasklist / taskkill, KHÔNG ẩn Explorer hay CapCut!
+            # Chỉ ẩn cửa sổ CMD cho ffmpeg / ffprobe / tasklist / taskkill, KHÔNG ẩn Explorer / CapCut / Firefox!
             if (
                 "explorer" not in cmd0
                 and "capcut" not in cmd0
+                and "firefox" not in cmd0
                 and kwargs.get("creationflags", 0) == 0
             ):
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)

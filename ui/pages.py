@@ -6,16 +6,19 @@
 3. RulesPage: Các quy tắc tự động tải (Loại video, Độ dài, Từ khóa, Note).
 4. SettingsPage: Thư mục lưu, Chất lượng, Động cơ tải 32 luồng, Cookies & Chẩn đoán.
 """
+import os
 import threading
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -820,12 +823,28 @@ class SettingsPage(QWidget):
 
     _sig_hw_ready = pyqtSignal(str)
     _sig_cookie_test_done = pyqtSignal(dict)
+    _sig_ff_cookie_status = pyqtSignal(str)
+    _sig_ff_cookie_done = pyqtSignal(dict)
 
-    def __init__(self, cfg: dict, on_prefs_changed, on_pick_dir, on_pick_cookie, parent=None):
+    def __init__(
+        self,
+        cfg: dict,
+        on_prefs_changed,
+        on_pick_dir,
+        on_pick_cookie,
+        on_cookie_updated=None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._cfg_ref = cfg
+        self._on_prefs_changed = on_prefs_changed
+        self._on_cookie_updated = on_cookie_updated
         self._testing_cookie = False
+        self._grabbing_cookie = False
+        self._grab_cancel_ev: threading.Event | None = None
         self._sig_cookie_test_done.connect(self._on_cookie_test_finished)
+        self._sig_ff_cookie_status.connect(self._on_ff_cookie_status)
+        self._sig_ff_cookie_done.connect(self._on_ff_cookie_finished)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -964,6 +983,44 @@ class SettingsPage(QWidget):
             self.cmb_cookie,
         )
 
+        ff_wrap = QWidget()
+        ff_wrap.setObjectName("TransparentBox")
+        ff_lay = QHBoxLayout(ff_wrap)
+        ff_lay.setContentsMargins(0, 0, 0, 0)
+        ff_lay.setSpacing(8)
+
+        self.btn_get_cookie = QPushButton("🦊 Get Cookie (Firefox)")
+        self.btn_get_cookie.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_get_cookie.setFixedHeight(32)
+        self.btn_get_cookie.setStyleSheet(
+            "QPushButton { background-color: #EA580C; color: #FFFFFF; border: none; "
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "QPushButton:hover { background-color: #F97316; }"
+            "QPushButton:disabled { background-color: #7C2D12; color: #FDBA74; }"
+        )
+        self.btn_get_cookie.setToolTip(
+            "Mở Firefox cô lập siêu nhẹ -> bạn đăng nhập Google/YouTube -> Tool tự tắt Firefox, "
+            "lấy Cookie & xóa sạch profile tạm để Cookie sống lâu nhất!"
+        )
+        self.btn_get_cookie.clicked.connect(self.run_firefox_get_cookie)
+
+        self.btn_export_cookie = QPushButton("💾 Tải Cookie (.txt)")
+        self.btn_export_cookie.setObjectName("DragActionBtn")
+        self.btn_export_cookie.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export_cookie.setFixedHeight(32)
+        self.btn_export_cookie.setToolTip(
+            "Tải / xuất file cookies.txt chuẩn Netscape ra Desktop hoặc thư mục bất kỳ để nạp vào các tool khác"
+        )
+        self.btn_export_cookie.clicked.connect(self.export_active_cookie_file)
+
+        ff_lay.addWidget(self.btn_get_cookie)
+        ff_lay.addWidget(self.btn_export_cookie)
+        c2.add_setting_row(
+            "🦊 Lấy Cookie 1-Click & Tải về (.txt)",
+            "Mở Firefox cô lập siêu nhẹ, đăng nhập xong tự tắt & xóa profile tạm (Zero-Rotation) giúp Cookie sống bền nhất. Bấm 'Tải Cookie' để xuất dùng cho tool khác.",
+            ff_wrap,
+        )
+
         ck_wrap = QWidget()
         ck_wrap.setObjectName("TransparentBox")
         ck_lay = QHBoxLayout(ck_wrap)
@@ -1100,3 +1157,136 @@ class SettingsPage(QWidget):
 
         self.lbl_ck_sum.setText(str(res.get("summary") or ""))
         self.lbl_ck_det.setText(str(res.get("detail") or ""))
+        if callable(self._on_cookie_updated):
+            try:
+                self._on_cookie_updated()
+            except Exception:
+                pass
+
+    def run_firefox_get_cookie(self):
+        if self._grabbing_cookie:
+            # Người dùng bấm nút lần 2 để Hủy phiên lấy Cookie đang chờ
+            if self._grab_cancel_ev is not None:
+                self._grab_cancel_ev.set()
+            self.btn_get_cookie.setEnabled(False)
+            self.btn_get_cookie.setText("⏳ Đang hủy...")
+            return
+
+        self._grabbing_cookie = True
+        self._grab_cancel_ev = threading.Event()
+        self.btn_get_cookie.setText("⏹ Hủy lấy Cookie")
+        self.btn_get_cookie.setStyleSheet(
+            "QPushButton { background-color: #DC2626; color: #FFFFFF; border: none; "
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "QPushButton:hover { background-color: #EF4444; }"
+        )
+        self.btn_test_cookie.setEnabled(False)
+        self.cookie_status_box.setVisible(True)
+        self.cookie_status_box.setStyleSheet(
+            "QFrame { background-color: #2B1B12; border: 1.5px solid #F97316; border-radius: 7px; }"
+        )
+        self.lbl_ck_sum.setStyleSheet("color: #FDBA74; font-size: 12.5px; font-weight: 800; background: transparent; border: none;")
+        self.lbl_ck_det.setStyleSheet("color: #E2E8F0; font-size: 11.5px; background: transparent; border: none;")
+        self.lbl_ck_sum.setText("🦊 Đang khởi chạy Firefox cô lập siêu nhẹ...")
+        self.lbl_ck_det.setText(
+            "Bạn chỉ cần đăng nhập tài khoản Google/YouTube trên cửa sổ Firefox vừa bật. "
+            "Đăng nhập xong Tool sẽ TỰ ĐÓNG Firefox, lưu Cookie & xóa sạch profile tạm (để Cookie sống bền nhất)!"
+        )
+
+        cancel_ev = self._grab_cancel_ev
+
+        def _worker():
+            from core.cookie_doctor import grab_youtube_cookie_via_firefox
+            res = grab_youtube_cookie_via_firefox(
+                on_status=lambda msg: self._sig_ff_cookie_status.emit(str(msg)),
+                cancel_ev=cancel_ev,
+                timeout_sec=300,
+                auto_install=True,
+            )
+            self._sig_ff_cookie_done.emit(res)
+
+        threading.Thread(target=_worker, daemon=True, name="FirefoxGetCookie").start()
+
+    def _on_ff_cookie_status(self, msg: str):
+        self.cookie_status_box.setVisible(True)
+        self.lbl_ck_sum.setText(msg)
+
+    def _on_ff_cookie_finished(self, res: dict):
+        self._grabbing_cookie = False
+        self._grab_cancel_ev = None
+        self.btn_get_cookie.setEnabled(True)
+        self.btn_get_cookie.setText("🦊 Get Cookie (Firefox)")
+        self.btn_get_cookie.setStyleSheet(
+            "QPushButton { background-color: #EA580C; color: #FFFFFF; border: none; "
+            "border-radius: 6px; font-size: 12px; font-weight: 800; padding: 0 14px; }"
+            "QPushButton:hover { background-color: #F97316; }"
+            "QPushButton:disabled { background-color: #7C2D12; color: #FDBA74; }"
+        )
+        self.btn_test_cookie.setEnabled(True)
+
+        ok = bool(res.get("ok"))
+        self.cookie_status_box.setVisible(True)
+        if ok:
+            self.cookie_status_box.setStyleSheet(
+                "QFrame { background-color: #0D281E; border: 1.5px solid #10B981; border-radius: 7px; }"
+            )
+            self.lbl_ck_sum.setStyleSheet("color: #4ADE80; font-size: 12.5px; font-weight: 800; background: transparent; border: none;")
+            self.lbl_ck_det.setStyleSheet("color: #E2E8F0; font-size: 11.5px; background: transparent; border: none;")
+
+            c_path = str(res.get("cookie_path") or "").strip()
+            if c_path:
+                self.inp_cookie_file.blockSignals(True)
+                self.inp_cookie_file.setText(c_path)
+                self.inp_cookie_file.blockSignals(False)
+                idx_file = self.cmb_cookie.findData("file")
+                if idx_file >= 0:
+                    self.cmb_cookie.blockSignals(True)
+                    self.cmb_cookie.setCurrentIndex(idx_file)
+                    self.cmb_cookie.blockSignals(False)
+                if callable(self._on_prefs_changed):
+                    self._on_prefs_changed()
+            if callable(self._on_cookie_updated):
+                self._on_cookie_updated()
+        else:
+            self.cookie_status_box.setStyleSheet(
+                "QFrame { background-color: #31151B; border: 1.5px solid #F43F5E; border-radius: 7px; }"
+            )
+            self.lbl_ck_sum.setStyleSheet("color: #FDA4AF; font-size: 12.5px; font-weight: 800; background: transparent; border: none;")
+            self.lbl_ck_det.setStyleSheet("color: #F1F5F9; font-size: 11.5px; background: transparent; border: none;")
+
+        self.lbl_ck_sum.setText(str(res.get("summary") or ""))
+        self.lbl_ck_det.setText(str(res.get("detail") or ""))
+
+    def export_active_cookie_file(self):
+        from core.cookie_doctor import LIVE_COOKIE_FILE, export_cookie_file_to_netscape
+
+        src = self.inp_cookie_file.text().strip()
+        if not src or not os.path.isfile(src):
+            src = LIVE_COOKIE_FILE if os.path.isfile(LIVE_COOKIE_FILE) else ""
+        if not src:
+            QMessageBox.information(
+                self,
+                "Chưa có Cookie để tải về",
+                "Hiện chưa có file Cookie nào trong Tool.\n\n"
+                "👉 Hãy bấm nút '🦊 Get Cookie (Firefox)' trước để lấy Cookie YouTube tự động, sau đó bấm '💾 Tải Cookie (.txt)' để xuất ra dùng cho các tool khác!",
+            )
+            return
+
+        default_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+        if not os.path.isdir(default_dir):
+            default_dir = os.path.expanduser("~")
+        default_name = os.path.join(default_dir, "youtube_cookies.txt")
+        dst, _ = QFileDialog.getSaveFileName(
+            self,
+            "Lưu bản sao Cookie chuẩn Netscape (.txt) để dùng cho tool khác",
+            default_name,
+            "Netscape Cookie File (*.txt);;All Files (*)",
+        )
+        if not dst:
+            return
+
+        ok, msg = export_cookie_file_to_netscape(src, dst)
+        if ok:
+            QMessageBox.information(self, "✅ Đã tải Cookie (.txt) thành công", msg)
+        else:
+            QMessageBox.warning(self, "❌ Không thể xuất Cookie", msg)

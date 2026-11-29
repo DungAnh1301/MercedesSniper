@@ -91,6 +91,7 @@ class UIBridgeSignals(QObject):
     sig_update_check_done = pyqtSignal(dict, bool)
     sig_update_dl_progress = pyqtSignal(int, float, float)
     sig_update_dl_done = pyqtSignal(bool, str)
+    sig_cookie_health_done = pyqtSignal(dict)
 
 
 class SniperMainWindow(QMainWindow):
@@ -133,6 +134,8 @@ class SniperMainWindow(QMainWindow):
         self._staged_ready_exe: str = ""
         self._pending_update_info: dict | None = None
         self._update_notified_tag: str = ""
+        self._cookie_checking = False
+        self._cookie_dead_warned = False
         self._update_popup_dlg: QDialog | None = None
 
         if not self.cfg.get("per_channel_tpl_v1"):
@@ -155,6 +158,12 @@ class SniperMainWindow(QMainWindow):
         self._upd_timer = QTimer(self)
         self._upd_timer.timeout.connect(lambda: self._start_update_check(manual=False))
         self._upd_timer.start(90 * 1000)
+
+        # Tự động kiểm tra Cookie sống/chết ngầm (~0.6s) khi mở Tool & mỗi 30 phút
+        QTimer.singleShot(2200, self._start_cookie_health_check)
+        self._cookie_timer = QTimer(self)
+        self._cookie_timer.timeout.connect(self._start_cookie_health_check)
+        self._cookie_timer.start(30 * 60 * 1000)
 
         # Timer nhẹ nhàng (220ms = ~4.5Hz) chỉ đọc hàng đợi kết quả từ Tiến trình Worker Độc lập
         self._ipc_timer = QTimer(self)
@@ -244,6 +253,18 @@ class SniperMainWindow(QMainWindow):
         self.lbl_disk.setStyleSheet("color: #E2E8F0; font-size: 11px; font-weight: 600;")
         bc_lay.addWidget(self.lbl_disk)
 
+        self.btn_cookie_badge = QPushButton("⏳ Cookie: Đang kiểm tra...")
+        self.btn_cookie_badge.setFixedHeight(23)
+        self.btn_cookie_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cookie_badge.setToolTip("Bấm để mở Cài Đặt Cookie & kiểm tra trực tiếp")
+        self.btn_cookie_badge.setStyleSheet(
+            "QPushButton { background-color: #1E293B; color: #CBD5E1; border: 1px solid #334155; "
+            "border-radius: 5px; font-size: 10.5px; font-weight: 700; text-align: left; padding: 0 7px; }"
+            "QPushButton:hover { border-color: #64748B; }"
+        )
+        self.btn_cookie_badge.clicked.connect(self._open_cookie_settings_tab)
+        bc_lay.addWidget(self.btn_cookie_badge)
+
         usr_row = QHBoxLayout()
         lbl_u = QLabel(f"👤 {self.vps.username}")
         lbl_u.setStyleSheet("color: #FFFFFF; font-size: 11.5px; font-weight: 700;")
@@ -303,6 +324,7 @@ class SniperMainWindow(QMainWindow):
             on_prefs_changed=self._save_all_prefs,
             on_pick_dir=self._choose_save_dir,
             on_pick_cookie=self._choose_cookie_file,
+            on_cookie_updated=self._start_cookie_health_check,
         )
 
         self.stack.addWidget(self.page_queue)
@@ -444,6 +466,7 @@ class SniperMainWindow(QMainWindow):
         self.signals.sig_update_check_done.connect(self._ui_on_update_check_done)
         self.signals.sig_update_dl_progress.connect(self._ui_on_update_dl_progress)
         self.signals.sig_update_dl_done.connect(self._ui_on_update_dl_done)
+        self.signals.sig_cookie_health_done.connect(self._ui_on_cookie_health_done)
 
     def _on_bg_video_prefetch(self, payload: dict):
         """Chạy ngay ở 0.00ms khi nhận `video_detected` (nếu kênh không bị tắt canh thì bóc link luôn!)."""
@@ -498,6 +521,75 @@ class SniperMainWindow(QMainWindow):
         self._refresh_all_cards_capcut_labels()
         self._refresh_disk_space()
 
+    def _open_cookie_settings_tab(self):
+        self.nav_settings.setChecked(True)
+        self.stack.setCurrentIndex(4)
+        self._start_cookie_health_check()
+
+    def _start_cookie_health_check(self):
+        if self._cookie_checking:
+            return
+        self._cookie_checking = True
+        snap = {
+            "cookie_mode": self.cfg.get("cookie_mode", "none"),
+            "cookie_file": self.cfg.get("cookie_file", ""),
+        }
+
+        def _work():
+            try:
+                from core.cookie_doctor import quick_check_cookie_live
+                res = quick_check_cookie_live(snap)
+            except Exception as exc:
+                res = {"state": "error", "ok": True, "label": "🟡 Cookie: Lỗi kiểm tra", "detail": str(exc)}
+            self.signals.sig_cookie_health_done.emit(res)
+
+        threading.Thread(target=_work, daemon=True, name="CookieHealthCheck").start()
+
+    def _ui_on_cookie_health_done(self, res: dict):
+        self._cookie_checking = False
+        st = res.get("state") or "none"
+        lbl = str(res.get("label") or "Cookie")
+        det = str(res.get("detail") or "")
+        self.btn_cookie_badge.setText(lbl)
+        self.btn_cookie_badge.setToolTip(f"{det}\n\n(Bấm để mở Cài Đặt Cookie)")
+
+        if st == "alive":
+            self._cookie_dead_warned = False
+            self.btn_cookie_badge.setStyleSheet(
+                "QPushButton { background-color: #0D281E; color: #4ADE80; border: 1px solid #10B981; "
+                "border-radius: 5px; font-size: 10.5px; font-weight: 800; text-align: left; padding: 0 7px; }"
+                "QPushButton:hover { background-color: #11382A; }"
+            )
+        elif st == "dead":
+            self.btn_cookie_badge.setStyleSheet(
+                "QPushButton { background-color: #3B131C; color: #FDA4AF; border: 1px solid #F43F5E; "
+                "border-radius: 5px; font-size: 10.5px; font-weight: 800; text-align: left; padding: 0 7px; }"
+                "QPushButton:hover { background-color: #4C1724; }"
+            )
+            self._append_log(f"⚠️ {lbl}: {det}")
+            if not self._cookie_dead_warned:
+                self._cookie_dead_warned = True
+                if self.cfg.get("toast_popup", True):
+                    DesktopToastPopup(
+                        "⚠️ COOKIE YOUTUBE ĐÃ CHẾT / HẾT HẠN",
+                        "Cần xuất lại file cookies.txt mới",
+                        det.splitlines()[0] if det else lbl,
+                        accent="#F43F5E",
+                        duration_ms=9500,
+                    ).show()
+        elif st == "error":
+            self.btn_cookie_badge.setStyleSheet(
+                "QPushButton { background-color: #2B2012; color: #FDE047; border: 1px solid #D97706; "
+                "border-radius: 5px; font-size: 10.5px; font-weight: 700; text-align: left; padding: 0 7px; }"
+            )
+        else:
+            self._cookie_dead_warned = False
+            self.btn_cookie_badge.setStyleSheet(
+                "QPushButton { background-color: #1E293B; color: #CBD5E1; border: 1px solid #334155; "
+                "border-radius: 5px; font-size: 10.5px; font-weight: 700; text-align: left; padding: 0 7px; }"
+                "QPushButton:hover { border-color: #64748B; }"
+            )
+
     def _refresh_disk_space(self):
         save_p = self.cfg.get("save_dir") or os.path.expanduser("~")
         probe = save_p if os.path.exists(save_p) else os.path.splitdrive(save_p)[0] + "\\"
@@ -530,6 +622,7 @@ class SniperMainWindow(QMainWindow):
                 self.page_settings.cmb_cookie.findData("file")
             )
             self._save_all_prefs()
+            self._start_cookie_health_check()
             self.page_settings.run_cookie_test()
 
     def _open_save_root(self):
