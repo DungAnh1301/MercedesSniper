@@ -87,7 +87,7 @@ class LoginDialog(QDialog):
 
         self.inp_server = QLineEdit(cfg.get("server_url") or DEFAULT_SERVER_URL)
         self.inp_server.setFixedHeight(34)
-        self.inp_server.setPlaceholderText("http://soitobe.duckdns.org")
+        self.inp_server.setPlaceholderText("https://soitobe.go.altare.global")
         self.inp_server.setVisible(False)
         lay.addWidget(self.inp_server)
 

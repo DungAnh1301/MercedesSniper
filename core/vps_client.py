@@ -23,35 +23,41 @@ ICT_TZ = timezone(timedelta(hours=7))
 def now_ict_str() -> str:
     return datetime.now(ICT_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
-DEFAULT_SERVER_URL = "http://soitobe.duckdns.org"
-FALLBACK_VPS_IP = "180.93.118.9"
-LEGACY_DEAD_IPS = {"192.46.229.231", "160.191.50.153"}
+DEFAULT_SERVER_URL = "https://soitobe.go.altare.global"
+FALLBACK_VPS_URL = "http://sg-sgp11.altare.global:25906"
+FALLBACK_VPS_IP = "170.23.97.122:25906"
+LEGACY_DEAD_IPS = {"soitobe.duckdns.org", "180.93.118.9", "192.46.229.231", "160.191.50.153"}
 
 
 def build_candidate_base_urls(raw_url: str) -> list[str]:
     raw = (raw_url or DEFAULT_SERVER_URL).strip().rstrip("/")
     if not raw.startswith(("http://", "https://")):
-        raw = "http://" + raw
+        raw = "https://" + raw if "altare.global" in raw.lower() else "http://" + raw
 
     parsed = urlparse(raw)
-    host = parsed.hostname or "soitobe.duckdns.org"
+    host = parsed.hostname or "soitobe.go.altare.global"
     if host.lower() in LEGACY_DEAD_IPS:
         raw = DEFAULT_SERVER_URL
         parsed = urlparse(raw)
-        host = "soitobe.duckdns.org"
+        host = "soitobe.go.altare.global"
 
     if parsed.port:
         return [f"{parsed.scheme}://{host}:{parsed.port}"]
 
     candidates = []
-    probe_list = [
-        f"{parsed.scheme}://{host}",
-        f"http://{host}:5000",
-        f"https://{host}",
-        f"http://{host}",
-    ]
-    if host.lower() == "soitobe.duckdns.org" and FALLBACK_VPS_IP:
-        probe_list.extend([f"http://{FALLBACK_VPS_IP}", f"http://{FALLBACK_VPS_IP}:5000"])
+    if host.lower() == "soitobe.go.altare.global":
+        probe_list = [
+            "https://soitobe.go.altare.global",
+            FALLBACK_VPS_URL,
+            f"http://{FALLBACK_VPS_IP}",
+        ]
+    else:
+        probe_list = [
+            f"{parsed.scheme}://{host}",
+            f"https://{host}",
+            f"http://{host}",
+            f"http://{host}:5000",
+        ]
 
     for u in probe_list:
         if u not in candidates:
