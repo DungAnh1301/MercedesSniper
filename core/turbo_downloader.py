@@ -494,22 +494,19 @@ class TurboDownloaderEngine:
         url: str,
         vid: str = "",
         cancel_ev: threading.Event | None = None,
+        force_default_client: bool = False,
     ) -> dict:
-        """
-        Cơ chế bóc link siêu tốc chuẩn MP4 gốc (itag 137 + 140 y hệt IDM):
-        - Tầng 1 (`visionos` 1-API-call + Safari TLS): Chỉ tốn 1 vòng gọi JSON lấy thẳng luồng HTTPS MP4 gốc
-          1080p H.264 & M4A (nhanh gấp đôi so với tải m3u8 thừa, không tốn Cookie).
-        - Tầng 2 (Kho Cookie xác thực + Chrome TLS): Kích hoạt tức thì (0ms delay nội bộ) nếu gặp kênh
-          giới hạn tuổi / hội viên hoặc mạng đang bị hỏi xác thực Bot.
-        """
+        """Tôn trọng Cookie đã chọn; dùng client mặc định khi làm mới link bị 403."""
         v_id = vid or extract_video_id(url)
         now_ts = time.time()
+        has_cookie = self._has_cookie_configured()
         with self._lock:
             prefer_cookie = bool(
-                (v_id and v_id in self._cookie_required_vids)
+                has_cookie
+                or force_default_client
+                or (v_id and v_id in self._cookie_required_vids)
                 or (now_ts < self._bot_gate_until)
             )
-        has_cookie = self._has_cookie_configured()
 
         last_err: Exception | None = None
 
@@ -525,6 +522,7 @@ class TurboDownloaderEngine:
                     with yt_dlp.YoutubeDL(opts_stealth) as ydl:
                         info = ydl.extract_info(url, download=False)
                     if self._has_playable_video(info):
+                        info["_sniper_source"] = "visionos"
                         return info
                 except DownloadCancelledError:
                     raise
@@ -548,6 +546,7 @@ class TurboDownloaderEngine:
                     with yt_dlp.YoutubeDL(opts_cookie) as ydl:
                         info = ydl.extract_info(url, download=False)
                     if self._has_playable_video(info):
+                        info["_sniper_source"] = "cookie"
                         if v_id:
                             with self._lock:
                                 if len(self._cookie_required_vids) > 500:
@@ -574,7 +573,9 @@ class TurboDownloaderEngine:
                     impersonate_browser="chrome",
                 )
                 with yt_dlp.YoutubeDL(opts_plain) as ydl:
-                    return ydl.extract_info(url, download=False)
+                    info = ydl.extract_info(url, download=False)
+                info["_sniper_source"] = "default"
+                return info
             except DownloadCancelledError:
                 raise
             except Exception as e3:
@@ -1267,17 +1268,22 @@ class TurboDownloaderEngine:
                 "overwrites": True,
             }
         )
-        single_info = {
+        # Giữ metadata riêng của format (downloader_options, request_data, ...).
+        single_info = dict(fmt)
+        single_info.update({
             "id": base_info.get("id", "vid"),
             "title": base_info.get("title", "video"),
             "ext": fmt.get("ext", "mp4"),
             "url": fmt["url"],
             "format_id": fmt.get("format_id", "0"),
             "protocol": fmt.get("protocol", "https"),
-            "http_headers": fmt.get("http_headers") or {},
+            "http_headers": {
+                **(base_info.get("http_headers") or {}),
+                **(fmt.get("http_headers") or {}),
+            },
             "vcodec": fmt.get("vcodec"),
             "acodec": fmt.get("acodec"),
-        }
+        })
         if fmt.get("fragments"):
             single_info["fragments"] = fmt["fragments"]
         if fmt.get("fragment_base_url"):
@@ -1410,10 +1416,39 @@ class TurboDownloaderEngine:
             self._check_cancel(cancel_ev)
             time.sleep(min(0.2, max(0.05, end_t - time.time())))
 
+    @staticmethod
+    def _is_media_forbidden(err: Exception) -> bool:
+        current = err
+        seen = set()
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            response = getattr(current, "response", None)
+            if (
+                getattr(current, "status", None) == 403
+                or getattr(current, "code", None) == 403
+                or getattr(response, "status_code", None) == 403
+                or re.search(r"\bHTTP(?:\s+Error)?\s*403\b", str(current), re.IGNORECASE)
+            ):
+                return True
+            current = getattr(current, "__cause__", None) or getattr(current, "cause", None)
+        return False
+
     def _execute_download_pipeline(self, vid: str, task: dict, cancel_ev: threading.Event):
+        # Mỗi task chỉ làm mới link sau media 403 tối đa một lần.
+        for media_attempt in range(2):
+            if not self._execute_download_attempt(
+                vid, task, cancel_ev, force_default_client=bool(media_attempt)
+            ):
+                return
+
+    def _execute_download_attempt(
+        self, vid: str, task: dict, cancel_ev: threading.Event, force_default_client: bool = False
+    ) -> bool:
         t0 = task.get("click_t0") or time.perf_counter()
         temp_files = []
+        retry_media = False
         try:
+            self._check_cancel(cancel_ev)
             self.caps = detect_system_capabilities()
             if not self.caps["ffmpeg_dir"]:
                 raise RuntimeError("Chưa tìm thấy FFmpeg (C:\\ffmpeg\\bin\\ffmpeg.exe) trên máy!")
@@ -1434,12 +1469,21 @@ class TurboDownloaderEngine:
                 attempt += 1
                 t_ext = time.perf_counter()
                 if attempt == 1:
-                    info, was_prefetched = self._consume_or_extract_info(vid, task["url"], cancel_ev=cancel_ev)
+                    if force_default_client:
+                        info = self._extract_video_info_once(
+                            task["url"], vid=vid, cancel_ev=cancel_ev, force_default_client=True
+                        )
+                        was_prefetched = False
+                    else:
+                        info, was_prefetched = self._consume_or_extract_info(vid, task["url"], cancel_ev=cancel_ev)
                     ext_ms = int((time.perf_counter() - t_ext) * 1000)
-                    tag_pf = "⚡ Pre-fetch Hit" if was_prefetched else "🔍 Stealth Extract"
-                    self._log(f"[{vid}] {tag_pf} xong trong {ext_ms}ms")
+                    source = info.get("_sniper_source", "default")
+                    tag_pf = "Pre-fetch" if was_prefetched else "Extract"
+                    self._log(f"[{vid}] {tag_pf} ({source}) xong trong {ext_ms}ms")
                 else:
-                    info = self._extract_video_info_once(task["url"], vid=vid, cancel_ev=cancel_ev)
+                    info = self._extract_video_info_once(
+                        task["url"], vid=vid, cancel_ev=cancel_ev, force_default_client=force_default_client
+                    )
 
                 if info.get("title"):
                     task["title"] = info["title"]
@@ -1737,41 +1781,66 @@ class TurboDownloaderEngine:
             self._emit_update(task)
 
         except Exception as err:
-            elapsed = time.perf_counter() - t0
-            err_str = str(err)
-            task.update(
-                {
-                    "state": "failed",
+            if (
+                not force_default_client
+                and task.get("state") == "downloading"
+                and not cancel_ev.is_set()
+                and self._is_media_forbidden(err)
+            ):
+                # Cả video/audio future đã kết thúc trước khi ra khỏi pair_pool.
+                with self._lock:
+                    self._prefetch_cache.pop(vid, None)
+                retry_media = True
+                task.update({
+                    "state": "preparing",
+                    "percent": 0.0,
                     "live_speed_mbs": 0.0,
-                    "speed_str": "Lỗi",
-                    "status_text": f"❌ {err_str}",
-                    "elapsed_sec": round(elapsed, 2),
-                }
-            )
-            self.history.upsert_record(
-                username=task["username"],
-                video_id=vid,
-                video_url=task["url"],
-                channel_name=task["channel"],
-                note=task["note"],
-                video_title=task["title"],
-                elapsed_sec=elapsed,
-                status="failed",
-                error_msg=err_str,
-            )
-            self._log(f"❌ [LỖI TẢI] {task['title']}: {err_str}")
-            self._emit_update(task)
-            if self.on_task_failed:
-                self.on_task_failed(dict(task))
+                    "phase_label": "Đang làm mới link tải sau HTTP 403...",
+                    "status_text": "Đang lấy lại link bằng phiên đã cấu hình (1/1)...",
+                })
+                self._log(f"[{vid}] Media HTTP 403: bỏ link cũ, lấy lại metadata và tải lại cặp video/audio (1/1).")
+                self._emit_update(task)
+            else:
+                elapsed = time.perf_counter() - t0
+                err_str = str(err)
+                task.update(
+                    {
+                        "state": "failed",
+                        "live_speed_mbs": 0.0,
+                        "speed_str": "Lỗi",
+                        "status_text": f"❌ {err_str}",
+                        "elapsed_sec": round(elapsed, 2),
+                    }
+                )
+                self.history.upsert_record(
+                    username=task["username"],
+                    video_id=vid,
+                    video_url=task["url"],
+                    channel_name=task["channel"],
+                    note=task["note"],
+                    video_title=task["title"],
+                    elapsed_sec=elapsed,
+                    status="failed",
+                    error_msg=err_str,
+                )
+                self._log(f"❌ [LỖI TẢI] {task['title']}: {err_str}")
+                self._emit_update(task)
+                if self.on_task_failed:
+                    self.on_task_failed(dict(task))
 
         finally:
             for tf in temp_files:
                 try:
                     if tf and os.path.exists(tf):
                         os.remove(tf)
+                    for suffix in (".part", ".ytdl"):
+                        if tf and os.path.isfile(tf + suffix):
+                            os.remove(tf + suffix)
                 except Exception:
                     pass
-            with self._lock:
-                self._active_tasks.pop(vid, None)
-                self._cancel_events.pop(vid, None)
+            if not retry_media:
+                with self._lock:
+                    self._active_tasks.pop(vid, None)
+                    self._cancel_events.pop(vid, None)
             self._broadcast_aggregate_speed()
+        return retry_media

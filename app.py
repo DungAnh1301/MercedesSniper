@@ -192,6 +192,22 @@ def main():
         caps = detect_system_capabilities()
         if not caps.get("ffmpeg_ok") or not caps.get("node_ok"):
             sys.exit(2)
+        from importlib.resources import files
+
+        try:
+            solver_files = files("yt_dlp_ejs").joinpath("yt", "solver")
+            if not all(solver_files.joinpath(name).is_file() for name in ("core.min.js", "lib.min.js")):
+                sys.exit(3)
+            runtime_arg = "eval" if caps.get("js_runtime_kind") == "deno" else "-e"
+            runtime_test = subprocess.run(
+                [caps["node_exe"], runtime_arg, 'console.log("sniper-runtime-ok")'],
+                capture_output=True, text=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if runtime_test.returncode != 0 or "sniper-runtime-ok" not in runtime_test.stdout:
+                sys.exit(4)
+        except Exception:
+            sys.exit(3)
         proxy = IsolatedDownloaderProxy(load_config())
         proxy.shutdown()
         sys.exit(0)

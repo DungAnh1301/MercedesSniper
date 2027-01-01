@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -79,6 +80,8 @@ def build_and_verify_exe(dist_dir: Path) -> Path:
     print("[3/6] Đang đóng gói PyInstaller One-File (.exe) kèm FFmpeg + QuickJS...")
     ffmpeg_bin = find_ffmpeg_binary()
     qjs_bin = PROJECT_DIR / "qjs.exe"
+    if not qjs_bin.is_file() or importlib.util.find_spec("yt_dlp_ejs") is None:
+        raise RuntimeError("Thiếu qjs.exe hoặc yt-dlp-ejs; hãy cài requirements.txt trước khi đóng gói.")
     build_dir = PROJECT_DIR / "build_rel_tmp"
     shutil.rmtree(dist_dir, ignore_errors=True)
     shutil.rmtree(build_dir, ignore_errors=True)
@@ -115,6 +118,8 @@ def build_and_verify_exe(dist_dir: Path) -> Path:
         [
             "--collect-all",
             "curl_cffi",
+            "--collect-all",
+            "yt_dlp_ejs",
             "--hidden-import",
             "core.worker_bridge",
             "--hidden-import",

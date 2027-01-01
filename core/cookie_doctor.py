@@ -397,9 +397,9 @@ def verify_youtube_cookies(cfg: dict, caps: dict | None = None) -> dict:
                     "ok": True,
                     "mode": "none",
                     "summary": (
-                        f"✅ Đang tắt Cookie — IP mạng hiện tại sạch, tải ẩn danh OK ({v_cnt} luồng video • {elapsed:.2f}s • {js_status})."
+                        f"✅ Đang tắt Cookie — lấy được thông tin video ({v_cnt} luồng • {elapsed:.2f}s • {js_status})."
                     ),
-                    "detail": "Mạng hiện tại chưa bị YouTube hỏi Bot. Nếu muốn tải kênh giới hạn tuổi/hội viên hoặc khi mạng bị hỏi Bot, hãy chọn 'Dùng file cookies.txt'.",
+                    "detail": "Đã lấy được metadata; bước này chưa kiểm tra tải dữ liệu video. Kết quả có thể khác theo từng video và phiên kết nối.",
                 }
         except Exception as exc:
             return {
@@ -534,13 +534,18 @@ def verify_youtube_cookies(cfg: dict, caps: dict | None = None) -> dict:
         mp4_https = [f for f in v_fmts if (f.get("protocol") or "") in ("https", "http") and not f.get("fragments")]
         test_fmt = mp4_https[-1] if mp4_https else v_fmts[-1]
         probe_ok = True
+        probe_detail = "Chỉ lấy metadata; chưa kiểm tra dữ liệu tải của luồng HLS."
         if (test_fmt.get("protocol") or "") in ("https", "http"):
             hdrs = dict(test_fmt.get("http_headers") or {})
             hdrs["Range"] = "bytes=0-1023"
-            with requests.get(test_fmt["url"], headers=hdrs, stream=True, timeout=8) as r_probe:
-                if r_probe.status_code not in (200, 206):
-                    probe_ok = False
-                    probe_code = r_probe.status_code
+            # Cùng đường kết nối trực tiếp với downloader (không dùng proxy môi trường).
+            with requests.Session() as probe_session:
+                probe_session.trust_env = False
+                with probe_session.get(test_fmt["url"], headers=hdrs, stream=True, timeout=8) as r_probe:
+                    probe_detail = f"HTTP {r_probe.status_code} trên một luồng của video mẫu."
+                    if r_probe.status_code not in (200, 206):
+                        probe_ok = False
+                        probe_code = r_probe.status_code
 
         if not probe_ok:
             return {
@@ -556,13 +561,14 @@ def verify_youtube_cookies(cfg: dict, caps: dict | None = None) -> dict:
             "ok": True,
             "mode": c_mode,
             "summary": (
-                f"✅ COOKIE SỐNG & HOẠT ĐỘNG TỐT 100%! "
+                f"✅ Cookie đã xác thực • Lấy được thông tin video mẫu. "
                 f"(Đã xác thực YouTube • Lấy {len(v_fmts)} luồng tới {max_h}p • {js_status} • {elapsed:.2f}s)"
             ),
             "detail": (
                 f"• Trạng thái đăng nhập YouTube: HỢP LỆ (đầy đủ LOGIN_INFO & SAPISID, đã bật chống ghi đè hỏng file gốc).\n"
                 f"• Động cơ giải mã JS cho máy cũ: {js_status} + EJS.\n"
-                f"• Kiểm tra luồng tải thực tế googlevideo.com: HTTP 206 OK ({len(v_fmts)} luồng sẵn sàng • phản hồi {elapsed:.2f}s)."
+                f"• Kiểm tra dữ liệu tải: {probe_detail}\n"
+                "• Kết quả mẫu không bảo đảm mọi video đều tải được."
             ),
         }
     except Exception as exc:
